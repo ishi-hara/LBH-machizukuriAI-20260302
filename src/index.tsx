@@ -722,6 +722,7 @@ const CONCEPT_KIDS_RULES: string[] = [
   '・読みは毎回付けます。同じ言葉が何度出ても、出るたびに付けます。',
   '・熟語は、熟語ぜんたいの読みを、熟語のあとに1つだけ付けます（1字ずつ分けて付けません）。全角かっこの中は、ひらがなだけにします。',
   '・ひらがなやカタカナだけの言葉、一覧の漢字だけでできた言葉には、読みを付けません。',
+  '・ふりがなは漢字にだけ付けます。カタカナやひらがなの言葉には付けません（例: カフェ、キッチンカー）。',
   '・読みはタイトルにも付けます。',
   '・字数は、ふりがな（全角かっこと、その中のひらがな）を除いて数えます。タイトルの15〜20字、文章の150〜200字は、ふりがなを除いた字数です。',
   '',
@@ -781,6 +782,19 @@ const removeExtraFurigana = (s: string, removed: string[]): string =>
       return false
     })
     if (keep) return m
+    removed.push(m)
+    return run
+  })
+
+// (a2) カタカナ・ひらがなの言葉に付いたふりがなの除去: カタカナ（長音「ー」・小さい文字を含む）またはひらがなの連なりの直後に
+//   ひらがなのかっこ（全角・半角）があれば、そのかっこを除く。例: カフェ（かふぇ）→ カフェ / キッチンカー（きっちんかー）→ キッチンカー
+//   ・連なりの直前が漢字のときは、漢字を含む連なり（春カフェ（はるかふぇ）、収かく（しゅうかく）、驚く（おどろく））として、そのまま残す
+//   ・「・」は連なりに含めない（ドッグ・ラン（どっぐらん）→ ドッグ・ラン。記録は ラン（どっぐらん））
+//   ・かっこの中がカタカナ・英字などのもの（カフェ（カフェ））は、ふりがなではないので対象外
+//   ふりがなは字数に数えないので、除去しても字数は変わらない。removed に、除去したもの（かっこを含む形）を記録する。
+const removeKanaFurigana = (s: string, removed: string[]): string =>
+  s.replace(/([ァ-ヺー]+|[ぁ-ゖー]+)([（(][ぁ-ゖー]+[）)])/g, (m: string, run: string, _paren: string, offset: number, whole: string) => {
+    if (offset > 0 && new RegExp(`[${CONCEPT_KANJI_CH}]`).test(whole[offset - 1])) return m
     removed.push(m)
     return run
   })
@@ -1139,9 +1153,10 @@ app.post('/api/generate-concept', async (c) => {
     let outTitles = best.titles
     let outText = best.text
     if (theme.kidsRules) {
-      outTitles = best.titles.map((t) => removeExtraFurigana(t, []))
-      outTitle  = removeExtraFurigana(bestCheck.title, furiganaRemoved)  // 返すタイトルの分だけ記録する
-      outText   = removeExtraFurigana(best.text, furiganaRemoved)
+      // カタカナ・ひらがなの言葉のふりがな（removeKanaFurigana）→ 漢字のふりがなの付けすぎ（removeExtraFurigana）の順
+      outTitles = best.titles.map((t) => removeExtraFurigana(removeKanaFurigana(t, []), []))
+      outTitle  = removeExtraFurigana(removeKanaFurigana(bestCheck.title, furiganaRemoved), furiganaRemoved)  // 返すタイトルの分だけ記録する
+      outText   = removeExtraFurigana(removeKanaFurigana(best.text, furiganaRemoved), furiganaRemoved)
     }
 
     // 範囲外のまま返す場合もブロックせず、文字数を記録する
