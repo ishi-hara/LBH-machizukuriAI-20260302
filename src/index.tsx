@@ -732,6 +732,78 @@ const CONCEPT_KIDS_RULES: string[] = [
 // ふりがな（全角または半角のかっこで囲んだひらがな）を除く。kidsRules のあるテーマの字数・検査だけで使う
 const stripFurigana = (s: string): string => s.replace(/[（(][ぁ-ゖー]+[）)]/g, '')
 
+// ---- ふりがなの自動処理（kidsRules のあるテーマ＝セット7だけで使う） ----
+// 小4までの漢字（CONCEPT_KANJI_GRADES の「n年: 」の見出しを除いた文字）。「々」は繰り返し記号なので、漢字と同じ扱いにする
+const CONCEPT_KANJI_SET: Set<string> = new Set(CONCEPT_KANJI_GRADES.flatMap((g) => Array.from(g.replace(/^\d年:\s*/, ''))))
+const CONCEPT_KANJI_CH = '\\u3400-\\u4dbf\\u4e00-\\u9fff々'
+const isTableKanji = (ch: string): boolean => ch === '々' || CONCEPT_KANJI_SET.has(ch)
+
+// 読みが特殊な語（常用漢字表（平成22年内閣告示）「付表」の123語。出典: 文化庁の常用漢字表PDF 162〜163ページ）。
+// 小4までの漢字だけでできていても、AIが付けたふりがなは除去せず残す（(a)の除去の例外）。
+// 先生の確認結果に合わせて、語の追加・削除はこの配列だけを直せばよい（ほかのコードは変更不要）。
+const CONCEPT_FURIGANA_KEEP_WORDS: string[] = [
+  '明日', '為替', '小豆', '河原', '川原', '海女', '海士', '昨日',
+  '硫黄', '今日', '意気地', '果物', '田舎', '玄人', '息吹', '今朝',
+  '海原', '景色', '乳母', '心地', '浮気', '居士', '浮つく', '今年',
+  '笑顔', '早乙女', '叔父', '伯父', '雑魚', '大人', '桟敷', '乙女',
+  '差し支える', '叔母', '伯母', '五月', 'お巡りさん', '早苗', 'お神酒', '五月雨',
+  '母屋', '母家', '時雨', '母さん', '尻尾', '神楽', '竹刀', '河岸',
+  '老舗', '鍛冶', '芝生', '風邪', '清水', '固唾', '三味線', '仮名',
+  '砂利', '蚊帳', '数珠', '上手', '祝詞', '白髪', '博士', '素人',
+  '二十', '二十歳', '師走', '二十日', '数寄屋', '数奇屋', '波止場', '相撲',
+  '一人', '草履', '日和', '山車', '二人', '太刀', '二日', '立ち退く',
+  '吹雪', '七夕', '下手', '足袋', '部屋', '稚児', '迷子', '一日',
+  '真面目', '築山', '真っ赤', '梅雨', '真っ青', '凸凹', '土産', '手伝う',
+  '息子', '伝馬船', '眼鏡', '投網', '猛者', '父さん', '紅葉', '十重二十重',
+  '木綿', '読経', '最寄り', '時計', '八百長', '友達', '八百屋', '仲人',
+  '大和', '名残', '弥生', '雪崩', '浴衣', '兄さん', '行方', '姉さん',
+  '寄席', '野良', '若人',]
+
+// (a) 付けすぎの除去: 「小4までの漢字だけの連なり」の直後にひらがなのかっこがあれば、そのかっこを除く。
+//   例: 図書館（としょかん）→ 図書館 / 季節（きせつ）→ 季節
+//   次のものは、そのまま残す。
+//   ・1字でも表にない漢字を含む連なり（芝生（しばふ）など）
+//   ・付表の語（CONCEPT_FURIGANA_KEEP_WORDS）の一部になっている連なり。かっこの前後（真っ赤（まっか）、父（とう）さん）にまたがる語も見る
+//   ・かっこの直後に漢字が続くもの（かっこを除くと、別の連なりとつながってしまうため）
+//   removed に、除去したもの（かっこを含む形）を記録する。
+const removeExtraFurigana = (s: string, removed: string[]): string =>
+  s.replace(new RegExp(`([${CONCEPT_KANJI_CH}]+)([（(][ぁ-ゖー]+[）)])(?![${CONCEPT_KANJI_CH}])`, 'g'), (m: string, run: string, _paren: string, offset: number, whole: string) => {
+    if (!Array.from(run).every(isTableKanji)) return m
+    const pre   = whole.slice(Math.max(0, offset - 4), offset)
+    const post  = whole.slice(offset + m.length, offset + m.length + 4)
+    const ctx   = pre + run + post
+    const rs    = pre.length
+    const re    = rs + run.length
+    const keep  = CONCEPT_FURIGANA_KEEP_WORDS.some((w) => {
+      for (let i = ctx.indexOf(w); i >= 0; i = ctx.indexOf(w, i + 1)) {
+        if (i < re && i + w.length > rs) return true  // 語が、この連なりと重なっている
+      }
+      return false
+    })
+    if (keep) return m
+    removed.push(m)
+    return run
+  })
+
+// (b) 付け漏れの検出: 小4までにない漢字を含む連なりの直後に、ふりがな（ひらがなのかっこ）がないものを返す。
+//   送りがな（ひらがな3字まで）をはさんだ「驚く（おどろく）」の形は、付いているものとして扱う。
+const findMissingFurigana = (s: string): string[] => {
+  const out: string[] = []
+  const re = new RegExp(`[${CONCEPT_KANJI_CH}]+`, 'g')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(s)) !== null) {
+    const run = m[0]
+    if (Array.from(run).every(isTableKanji)) continue
+    if (/^[ぁ-ゖ]{0,3}[（(][ぁ-ゖー]+[）)]/.test(s.slice(m.index + run.length))) continue
+    out.push(run)
+  }
+  return out
+}
+// 付け漏れの「字数」（連なりの中の、表にない漢字の数）。採用の判定の点数に使う
+const countMissingChars = (runs: string[]): number =>
+  runs.reduce((n, r) => n + Array.from(r).filter((c) => !isTableKanji(c)).length, 0)
+const CONCEPT_FURIGANA_MISS_SCORE = 2  // 付け漏れ1字あたりの点数（字数の範囲外は1字あたり1点）
+
 const CONCEPT_THEMES: Record<'arcade' | 'store', ConceptTheme> = {
   // セット6（サカエマチ2番街）。文面・検査は従来のまま（【入力】の6項目の説明だけ inputLines で新しい質問に合わせる）
   arcade: {
@@ -811,6 +883,7 @@ type ConceptCheck = {
   hasOtherPlace: boolean        // 他地域の名前（セット7の池田・サカエマチ）を含む
   bannedWords: string[]         // 文章に含まれる、回答にない禁止語
   singleParagraph: boolean      // 改行がまったくない（1段落だけ）
+  missingFurigana: { title: string[]; text: string[] } // ふりがなの付け漏れ（kidsRules のテーマだけ。選ばれたタイトルと文章にある、ふりがなのない漢字の連なり）
   inRange: boolean              // すべての条件を満たしているか（検証用の表示。再生成の判定は reasons）
   distance: number              // 範囲からの外れ量の合計（小さいほど良い）
   reasons: string[]             // 再生成の理由（空なら再生成しない）
@@ -870,6 +943,11 @@ const checkConcept = (d: ConceptDraft, answersText: string, theme: ConceptTheme)
   const hasKawanishi = theme.banKawanishi && /川西/.test(norm(title + d.text))
   const hasOtherPlace = theme.textBanRe ? theme.textBanRe.test(norm(title + d.text)) : false
   const bannedWords  = CONCEPT_BANNED_WORDS.filter((w) => d.text.includes(w) && !answersText.includes(w))
+  // ふりがなの付け漏れ（kidsRules のテーマ＝セット7だけ）。選ばれたタイトルと文章を検査する
+  const missingFurigana = theme.kidsRules
+    ? { title: findMissingFurigana(title), text: findMissingFurigana(d.text) }
+    : { title: [] as string[], text: [] as string[] }
+  const missingChars = countMissingChars([...missingFurigana.title, ...missingFurigana.text])
   const out = (n: number, lo: number, hi: number) => (n < lo ? lo - n : n > hi ? n - hi : 0)
   const distance = out(titleLength, CONCEPT_TITLE_MIN, CONCEPT_TITLE_MAX) + out(textLength, CONCEPT_TEXT_MIN, CONCEPT_TEXT_MAX)
 
@@ -889,12 +967,13 @@ const checkConcept = (d: ConceptDraft, answersText: string, theme: ConceptTheme)
   if (hasKawanishi) reasons.push('kawanishi')
   if (hasOtherPlace) reasons.push('otherPlace')
   bannedWords.forEach((w) => reasons.push(`word:${w}`))
+  if (missingChars > 0) reasons.push('furigana')
 
   return {
     title, titleIndex: idx + 1, titleLengths, titleReasons, titleLength, titleInRange, titleOk,
-    textLength, paragraphs, singleParagraph, hasLatin, hasKawanishi, hasOtherPlace, bannedWords,
+    textLength, paragraphs, singleParagraph, hasLatin, hasKawanishi, hasOtherPlace, bannedWords, missingFurigana,
     inRange: reasons.length === 0 && titleOk,
-    distance: distance + (titleReasons[idx].length ? 5 : 0) + (hasLatin ? 5 : 0) + (hasKawanishi ? 5 : 0) + (hasOtherPlace ? 5 : 0) + (singleParagraph ? 5 : 0) + bannedWords.length * 5,
+    distance: distance + (titleReasons[idx].length ? 5 : 0) + (hasLatin ? 5 : 0) + (hasKawanishi ? 5 : 0) + (hasOtherPlace ? 5 : 0) + (singleParagraph ? 5 : 0) + bannedWords.length * 5 + missingChars * CONCEPT_FURIGANA_MISS_SCORE,
     reasons,
   }
 }
@@ -902,6 +981,15 @@ const checkConcept = (d: ConceptDraft, answersText: string, theme: ConceptTheme)
 // 再生成用の指示文（前回の実際の字数・使えなかった理由・直し方の具体的な量を伝える）
 const buildConceptFeedback = (ck: ConceptCheck, d: ConceptDraft, theme?: ConceptTheme): string => {
   const kids = !!theme?.kidsRules  // セット7: ふりがなを除いた字数で伝える
+  // ふりがなの付け漏れ（セット7）: 漢字を名指しして伝える
+  const uniq = (a: string[]): string[] => Array.from(new Set(a))
+  const missParts: string[] = []
+  if (ck.missingFurigana.title.length) missParts.push(`タイトル案${ck.titleIndex}の「${uniq(ck.missingFurigana.title).join('」「')}」`)
+  if (ck.missingFurigana.text.length) missParts.push(`文章の「${uniq(ck.missingFurigana.text).join('」「')}」`)
+  // ふりがなだけが理由のときは、ほかを変えずに、ふりがなだけを足してもらう
+  if (kids && ck.reasons.length === 1 && ck.reasons[0] === 'furigana') {
+    return `前回の出力は、字数などは範囲内でした。ただし、${missParts.join('と')}に、ふりがなが付いていませんでした。この言葉の直後に、全角かっこでひらがなの読みを足してください。ほかの文字は、タイトル3案も文章も、一字も変えないでください。同じJSON形式（titles に3案、text に文章）だけを出力してください。`
+  }
   const parts: string[] = [`前回の出力は、タイトル案が${ck.titleLengths.join('字・')}字、文章${ck.textLength}字（改行を除く${kids ? '。ふりがなも除く' : ''}）でした。`]
   // 除外条件に当たったタイトル案を、理由つきで伝える
   d.titles.forEach((t, i) => {
@@ -914,6 +1002,7 @@ const buildConceptFeedback = (ck: ConceptCheck, d: ConceptDraft, theme?: Concept
   if (ck.hasOtherPlace) parts.push('川西以外の地名（池田・サカエマチ）を含んでいました。使わないでください。')
   if (ck.singleParagraph) parts.push('文章が1段落になっていました。3〜4段落に分け、段落の間は空行（\\n\\n）で区切ってください。')
   if (ck.bannedWords.length) parts.push(`文章に${ck.bannedWords.map((w) => `「${w}」`).join('')}を含んでいました。回答にない語なので、使わないでください。`)
+  if (missParts.length) parts.push(`${missParts.join('と')}に、ふりがなが付いていませんでした。一覧にない漢字には、その言葉の直後に、全角かっこでひらがなの読みを付けてください。`)
   parts.push(kids ? 'タイトル案は各案15〜20字、文章は150〜200字（どちらもふりがなを除く）に直してください。' : 'タイトル案は各案15〜20字、文章は150〜200字に直してください。')
   if (ck.reasons.includes('titleLength') || ck.reasons.includes('titleExcluded')) {
     if (ck.reasons.includes('titleLength')) {
@@ -1043,18 +1132,30 @@ app.post('/api/generate-concept', async (c) => {
       return c.json({ success: false, error: 'Invalid concept response from OpenAI' }, 502)
     }
 
+    // ---- (a) 付けすぎのふりがなの除去（kidsRules のテーマ＝セット7だけ。ふりがなは字数に数えないので、字数の判定は変わらない） ----
+    // 再生成の前後どちらの案でも、最終的に返す案（タイトル3案と文章）に適用する
+    const furiganaRemoved: string[] = []
+    let outTitle = bestCheck.title
+    let outTitles = best.titles
+    let outText = best.text
+    if (theme.kidsRules) {
+      outTitles = best.titles.map((t) => removeExtraFurigana(t, []))
+      outTitle  = removeExtraFurigana(bestCheck.title, furiganaRemoved)  // 返すタイトルの分だけ記録する
+      outText   = removeExtraFurigana(best.text, furiganaRemoved)
+    }
+
     // 範囲外のまま返す場合もブロックせず、文字数を記録する
-    console.log(`[concept] set=${setId} titles=${bestCheck.titleLengths.join('/')} pick=${bestCheck.titleIndex} text=${bestCheck.textLength} paragraphs=${bestCheck.paragraphs} latin=${bestCheck.hasLatin} kawanishi=${bestCheck.hasKawanishi} words=${bestCheck.bannedWords.join(',') || '-'} excl=${bestCheck.titleReasons.map((r) => r.join('+') || '-').join('/')} retried=${retried} reasons=${retried ? retryReasons.join(',') : '-'} inRange=${bestCheck.inRange}`)
+    console.log(`[concept] set=${setId} titles=${bestCheck.titleLengths.join('/')} pick=${bestCheck.titleIndex} text=${bestCheck.textLength} paragraphs=${bestCheck.paragraphs} latin=${bestCheck.hasLatin} kawanishi=${bestCheck.hasKawanishi} words=${bestCheck.bannedWords.join(',') || '-'} excl=${bestCheck.titleReasons.map((r) => r.join('+') || '-').join('/')} retried=${retried} reasons=${retried ? retryReasons.join(',') : '-'} inRange=${bestCheck.inRange}${theme.kidsRules ? ` furiganaRemoved=${furiganaRemoved.length} furiganaMissing=${bestCheck.missingFurigana.title.length + bestCheck.missingFurigana.text.length}` : ''}`)
 
     return c.json({
       success: true,
-      title: bestCheck.title,
-      text: best.text,
+      title: outTitle,
+      text: outText,
       meta: {
         titleLength: bestCheck.titleLength,
         titleLengths: bestCheck.titleLengths,  // 検証用: 3案の字数
         titleIndex: bestCheck.titleIndex,      // 検証用: 選ばれた案の番号（1始まり）
-        titles: best.titles,                   // 検証用: 3案の全文
+        titles: outTitles,                     // 検証用: 3案の全文（セット7は付けすぎのふりがなを除いた後）
         titleExclusions: bestCheck.titleReasons, // 検証用: 各案の除外理由（seasonTime / place / latin。空配列は除外なし）
         bannedWords: bestCheck.bannedWords,    // 検証用: 文章に含まれていた回答にない禁止語
         retryReasons: retried ? retryReasons : [], // 検証用: 再生成した理由（1回目に範囲外だった項目）
@@ -1062,6 +1163,14 @@ app.post('/api/generate-concept', async (c) => {
         paragraphs: bestCheck.paragraphs,
         retried,
         inRange: bestCheck.inRange,
+        // 以下はセット7（kidsRules のテーマ）だけ。ほかのセットのレスポンスには含めない
+        ...(theme.kidsRules ? {
+          furiganaRemoved,                              // 検証用: 除去した付けすぎのふりがな（かっこを含む形）
+          furiganaMissing: bestCheck.missingFurigana,   // 検証用: 最終案に残った付け漏れ（title / text）
+          furiganaDraft: { titles: best.titles, text: best.text }, // 検証用: 除去する前の案（前後の比較用）
+          // 検証用: 再生成したときの1回目の案と、その付け漏れ（再生成の前後の比較用。再生成しなかったときは null）
+          furiganaFirst: (retried && draft1 && check1) ? { titles: draft1.titles, text: draft1.text, missing: check1.missingFurigana } : null,
+        } : {}),
       },
     })
   } catch (err) {
