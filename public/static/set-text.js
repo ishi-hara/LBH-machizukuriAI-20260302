@@ -2,7 +2,8 @@
  * set-text.js - セット別の質問文・下書き・合成スキップ語の差し替え
  * ================================================
  * ・index.tsx が window.__SET_TEXT__（辞書）を埋め込んだセットだけ、app.js の後に読み込まれる。
- *   辞書のないセット（1〜5・7）ではこのファイルは読み込まれず、app.js の動きは一切変わらない。
+ *   辞書のないセット（1〜5）ではこのファイルは読み込まれず、app.js の動きは一切変わらない。
+ * ・辞書に draftLine1 がなければ下書き（buildPrompt）は、extraSkip がなければ合成のスキップ判定（shouldSkipComposite）は差し替えない（セット7は質問文だけ）。
  * ・app.js は変更しない。後から読み込まれるこのファイルが、次のものだけを差し替える。
  *     QUESTIONS[2..6]            … 質問文（Q2 は Q1 の回答を「○○ですね！」に入れる）
  *     showTypingThenMessage      … 確認メッセージの見出し
@@ -164,16 +165,19 @@
     t = replaceLinePrefixes(t, T.draftLabels || [], 0);
     return replaceTimeNote(t, a);
   };
-  var _buildPrompt = buildPrompt;
-  buildPrompt = function (a) {
-    var t = _buildPrompt(a);
-    try {
-      return convertDraft(t, a || {});
-    } catch (e) {
-      console.warn('[set-text] ドラフトの変換に失敗しました:', e);
-      return t;
-    }
-  };
+  // 辞書に draftLine1 があるセット（セット6）だけ、下書きを差し替える
+  if (T.draftLine1) {
+    var _buildPrompt = buildPrompt;
+    buildPrompt = function (a) {
+      var t = _buildPrompt(a);
+      try {
+        return convertDraft(t, a || {});
+      } catch (e) {
+        console.warn('[set-text] ドラフトの変換に失敗しました:', e);
+        return t;
+      }
+    };
+  }
 
   // ---- 合成の追加スキップ ----
   // 回答（6問すべて）に、頭上の飾り・背の高い物・行事・灯りの語があれば、合成をスキップする。ヒットした語を全部返す
@@ -188,16 +192,19 @@
     });
     return hits;
   };
-  var _shouldSkipComposite = shouldSkipComposite;
-  shouldSkipComposite = function (text, ignoreWords, timeOfDayOnlyWords) {
-    if (_shouldSkipComposite(text, ignoreWords, timeOfDayOnlyWords)) return true;
-    var hits = findExtraSkipWords();
-    if (hits.length > 0) {
-      console.log('[composite] set-text: skip words = ' + hits.join(','));
-      return true;
-    }
-    return false;
-  };
+  // 辞書に extraSkip があるセット（セット6）だけ、合成のスキップ判定を差し替える
+  if (T.extraSkip) {
+    var _shouldSkipComposite = shouldSkipComposite;
+    shouldSkipComposite = function (text, ignoreWords, timeOfDayOnlyWords) {
+      if (_shouldSkipComposite(text, ignoreWords, timeOfDayOnlyWords)) return true;
+      var hits = findExtraSkipWords();
+      if (hits.length > 0) {
+        console.log('[composite] set-text: skip words = ' + hits.join(','));
+        return true;
+      }
+      return false;
+    };
+  }
 
   // 動作確認用（画面には影響しない）
   window.__SET_TEXT_API__ = { findExtraSkipWords: findExtraSkipWords, isNoneAnswer: isNoneAnswer, q1ForQ2: q1ForQ2, todHits: todHits, hasEventWord: hasEventWord, hasHangTallWord: hasHangTallWord };
