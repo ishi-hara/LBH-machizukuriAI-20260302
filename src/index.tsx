@@ -39,16 +39,17 @@ const resolveImageBaseUrl = (requestUrl: string): string => {
 //   ・summaryLabels / draftLabels は [旧見出し, 新見出し]。「季節・時間帯:」は app.js の時間帯行判定が使うので変えない
 //   ・draftLine1 / draftLine1None の {AREA} は maskAreaLabel、{Q1} は Q1 の回答。noneWords は、空白と句読点を除いた Q1 の回答と完全一致したときだけ「なし」扱い
 //   ・extraSkip は回答（6問）に含まれると合成をスキップする語。strip の語は判定前に回答から取り除く
+//   ・noneWords / summaryLabels / draftLabels / draftLine* / extraSkip は任意。draftLine1 がなければ下書きの変換を、extraSkip がなければ合成の追加スキップを、set-text.js は行わない（セット7は質問文だけを差し替える）
 type SetText = {
   questions: Record<2 | 3 | 4 | 5 | 6, string>
   q2Fixed: string
-  noneWords: string[]
-  summaryLabels: [string, string][]
-  draftLabels: [string, string][]
-  draftLine1: string
-  draftLine1None: string
-  draftLine5: string
-  extraSkip: { hang: string[]; tall: string[]; event: string[]; lamp: string[]; strip: string[] }
+  noneWords?: string[]
+  summaryLabels?: [string, string][]
+  draftLabels?: [string, string][]
+  draftLine1?: string
+  draftLine1None?: string
+  draftLine5?: string
+  extraSkip?: { hang: string[]; tall: string[]; event: string[]; lamp: string[]; strip: string[] }
 }
 
 // 【セット6のみ】rule10 末尾の「季節だけの回答の文」と「行事の英語例文ブロック」。IMAGE_SETS[6] の rule10 には、この2つを従来と同じ順・同じ文字列で連結する。
@@ -108,6 +109,8 @@ const IMAGE_SETS: Record<number, {
   foregroundBuildingKeywords?: string[]  // 任意。施設（ドラフト1行目の「○○をメインとした場所にする」の○○）にこれらの語が含まれるとき、foregroundBuildingSentence を promptPrefix の直後に挿入する。未指定のセット（1〜6）は挿入なし
   foregroundBuildingSentence?: string    // 任意。上記キーワードに一致したときに promptPrefix の直後へ連結する固定文（英語・アポストロフィを含めない）
   initialQuestionHtml?: string       // 任意。初期メッセージ（Q1）の質問部分のHTML。未指定（セット1〜5・7）は共通の文（この場所に、どんな施設を創りたいですか？…）
+  initialMessageHtml?: string        // 任意。初期メッセージ（あいさつ＋Q1）の吹き出し全体のHTML。指定したセットだけ、共通のあいさつと initialQuestionHtml の代わりに使う（セット7）。未指定のセットのHTMLは変わらない
+  conceptDownload?: boolean          // 任意。true のセットだけ、ダウンロードで生成画像の下にコンセプトのタイトルと文章を書き込んだ1枚のPNGを保存する（/static/concept-download.js を読み込む）。未指定は従来どおり画像だけを保存
   setText?: SetText                  // 任意。質問文・下書き・合成の追加スキップ語の辞書。あるセットだけ window.__SET_TEXT__ として埋め込み、app.js の後に /static/set-text.js を読み込む。未指定のセットのHTMLは変わらない
 }> = {
   1: {
@@ -306,6 +309,22 @@ const IMAGE_SETS: Record<number, {
     // 【手前の大きな建物】施設に下記の語が含まれるときだけ、サーバー側で promptPrefix の直後に英文を足す（LLMには位置・向き・重なりを書かせない）
     foregroundBuildingKeywords: ['ホテル', 'ビル', 'マンション', '病院', '学校', '図書館', '美術館', '博物館', '体育館', '庁舎', '階建て'],
     foregroundBuildingSentence: 'The new main building stands on the front part of the parking lot, just behind the low brick walls, close to the camera, its facade facing the viewer, large in the frame, hiding most of the pink shop behind it.',
+    // 【質問文の変更】あいさつ＋Q1（吹き出し全体）と Q2〜Q6。回答の格納先（facilityType 〜 additionalNotes）と画像生成の処理は変えない。
+    //   セット6と違い、下書きの変換（draftLine1 等）と合成の追加スキップ（extraSkip）は辞書に入れない＝下書き・合成の判定は従来のまま
+    initialMessageHtml: '「ゆめまち☆キャンバス」へようこそ！<br>あなたの言葉が、街の未来の景色を作ります。<br>世界に一つだけの素敵な未来、とても楽しみです。<br>さあ、始めましょう！<br>ここに、どんな「施設（しせつ）」や「場所」を作りたいですか？<br>（例：カフェ、図書館、子どもが自由に使える建物、街のみんなが使える広場、など）<br>▼下にあるメッセージのらんに、言葉を入力してください。',
+    setText: {
+      questions: {
+        2: '{Q1}ですね！\nどんな人たちが、どんな気持ちで、何をして過ごしますか？\n（例：子どもが友だちと、楽しく遊べる。家族連れやお年寄りが、わくわくして買い物できる、など）',
+        3: '「見える様子」や「ふんいき」は、どんな感じにしますか？\n「施設・場所」の感じや大きさ、使われている材料など、どのようにしたいか、教えてください。\n（例：和風、洋風、未来風、昔風、ファンタジー風。木・コンクリートでできている、ガラス張り・2階建て、など）',
+        4: '周りの様子は、どんな感じにしますか？\n「施設」や「場所」の周りに、付け加えたい物があれば、教えてください。\n（例：木や草花がたくさんある、お花に囲まれている、桜が咲いている、しばふの広場、パーティーのような飾りつけ、など）',
+        5: '「季節」はいつにしますか？\u3000一日の中でいつごろがいいですか？\n（例：春のお昼ごろ、夏の夕方、秋の夜、冬の朝早く、など）',
+        6: '最後に、付け加えたいアイデアや、こだわりたいことがあれば、教えてください。\n（例：パラソルが立っている、大きな看板がある、キッチンカーにお客さんが並んでいる、雨に濡れない大きな雨よけがある、など）',
+      },
+      // Q1 の回答が長い・「なし」等のときは「○○ですね！」の行を省く（set-text.js の q1ForQ2 が判定）
+      q2Fixed: 'どんな人たちが、どんな気持ちで、何をして過ごしますか？\n（例：子どもが友だちと、楽しく遊べる。家族連れやお年寄りが、わくわくして買い物できる、など）',
+    },
+    // 【ダウンロード】true のセットだけ、画像の下にコンセプトを書き込んだ1枚のPNGを保存する（/static/concept-download.js）
+    conceptDownload: true,
   },
 }
 
@@ -572,6 +591,7 @@ type ConceptTheme = {
   banKawanishi: boolean              // true: タイトル・文章に「川西」を含むと再生成（セット6）。false: 川西は使ってよい（セット7）
   textBanRe: RegExp | null           // タイトル・文章に含むと再生成する他地域の名前（セット7のみ）
   inputLines?: string[]              // 任意。【入力】の6項目の説明行（「・施設: …」の6行）。未指定（セット7）は従来の説明。項目名（施設・ペルソナ・雰囲気・環境・季節時間帯・その他指定）は変えないこと（ユーザーメッセージの項目名と対応するため）
+  kidsRules?: string[]              // 任意。小学生向けの追加ルール（systemPrompt の【出力形式】の前に入る）。指定したテーマ（セット7）だけ、ふりがな（全角かっこ内のひらがな）を除いて字数を数える。未指定（セット6）は従来どおり
 }
 
 // 【入力】の6項目の説明（既定。セット7ほか inputLines 未指定のテーマが使う）
@@ -637,6 +657,7 @@ const buildConceptSystemPrompt = (place: string, t: ConceptTheme): string => [
   t.latinNote,
   t.otherRegion,
   '・「日本一」「唯一」「必ず」などの誇大な表現を使いません。',
+  ...(t.kidsRules ? ['', ...t.kidsRules] : []),
   '',
   '【出力形式】',
   '次のJSONオブジェクトだけを出力します。前置き、説明、コードブロック、文字数の表記は付けません。',
@@ -682,6 +703,35 @@ const CONCEPT_PLACE_RE       = /池田|サカエマチ/
 const CONCEPT_LATIN_RE       = /[A-Za-zＡ-Ｚａ-ｚ]{2,}/
 const CONCEPT_SPACE_RE       = /[ \u3000\s]/
 
+// 小学生向け（セット7）: 小学4年生までに習う漢字（現行の学年別漢字配当表。2020年度施行。1年80字・2年160字・3年200字・4年202字、計642字）
+const CONCEPT_KANJI_GRADES: string[] = [
+  '1年: 一右雨円王音下火花貝学気九休玉金空月犬見五口校左三山子四糸字耳七車手十出女小上森人水正生青夕石赤千川先早草足村大男竹中虫町天田土二日入年白八百文木本名目立力林六',
+  '2年: 引羽雲園遠何科夏家歌画回会海絵外角楽活間丸岩顔汽記帰弓牛魚京強教近兄形計元言原戸古午後語工公広交光考行高黄合谷国黒今才細作算止市矢姉思紙寺自時室社弱首秋週春書少場色食心新親図数西声星晴切雪船線前組走多太体台地池知茶昼長鳥朝直通弟店点電刀冬当東答頭同道読内南肉馬売買麦半番父風分聞米歩母方北毎妹万明鳴毛門夜野友用曜来里理話',
+  '3年: 悪安暗医委意育員院飲運泳駅央横屋温化荷界開階寒感漢館岸起期客究急級宮球去橋業曲局銀区苦具君係軽血決研県庫湖向幸港号根祭皿仕死使始指歯詩次事持式実写者主守取酒受州拾終習集住重宿所暑助昭消商章勝乗植申身神真深進世整昔全相送想息速族他打対待代第題炭短談着注柱丁帳調追定庭笛鉄転都度投豆島湯登等動童農波配倍箱畑発反坂板皮悲美鼻筆氷表秒病品負部服福物平返勉放味命面問役薬由油有遊予羊洋葉陽様落流旅両緑礼列練路和',
+  '4年: 愛案以衣位茨印英栄媛塩岡億加果貨課芽賀改械害街各覚潟完官管関観願岐希季旗器機議求泣給挙漁共協鏡競極熊訓軍郡群径景芸欠結建健験固功好香候康佐差菜最埼材崎昨札刷察参産散残氏司試児治滋辞鹿失借種周祝順初松笑唱焼照城縄臣信井成省清静席積折節説浅戦選然争倉巣束側続卒孫帯隊達単置仲沖兆低底的典伝徒努灯働特徳栃奈梨熱念敗梅博阪飯飛必票標不夫付府阜富副兵別辺変便包法望牧末満未民無約勇要養浴利陸良料量輪類令冷例連老労録',
+]
+
+const CONCEPT_KIDS_RULES: string[] = [
+  '【小学生向けの書き方】',
+  'この文章の読み手は、小学4年生です。タイトルも文章も、小学4年生が読んで分かる、やさしい言葉で書きます。',
+  '・むずかしい言葉やかたい言い回しは使わず、やさしい言葉に言いかえます。',
+  '・1文は40字以内を目安にして、短く区切ります。',
+  '・【舞台】の場所の表記「川西の店舗前」は、この文章では「川西のお店の前」と書きます（「店舗」という語は使いません）。',
+  '・下の一覧にある漢字だけを、そのまま漢字で書きます。',
+  '・一覧にない漢字を使うときは、その言葉の直後に、全角かっこでひらがなの読みを付けます。例: 施設（しせつ）、雰囲気（ふんいき）、駐車場（ちゅうしゃじょう）。',
+  '・読みは毎回付けます。同じ言葉が何度出ても、出るたびに付けます。',
+  '・熟語は、熟語ぜんたいの読みを、熟語のあとに1つだけ付けます（1字ずつ分けて付けません）。全角かっこの中は、ひらがなだけにします。',
+  '・ひらがなやカタカナだけの言葉、一覧の漢字だけでできた言葉には、読みを付けません。',
+  '・読みはタイトルにも付けます。',
+  '・字数は、ふりがな（全角かっこと、その中のひらがな）を除いて数えます。タイトルの15〜20字、文章の150〜200字は、ふりがなを除いた字数です。',
+  '',
+  '【小学4年生までに習う漢字（この一覧にない漢字は、すべて読みを付けます）】',
+  ...CONCEPT_KANJI_GRADES,
+]
+
+// ふりがな（全角または半角のかっこで囲んだひらがな）を除く。kidsRules のあるテーマの字数・検査だけで使う
+const stripFurigana = (s: string): string => s.replace(/[（(][ぁ-ゖー]+[）)]/g, '')
+
 const CONCEPT_THEMES: Record<'arcade' | 'store', ConceptTheme> = {
   // セット6（サカエマチ2番街）。文面・検査は従来のまま（【入力】の6項目の説明だけ inputLines で新しい質問に合わせる）
   arcade: {
@@ -724,6 +774,7 @@ const CONCEPT_THEMES: Record<'arcade' | 'store', ConceptTheme> = {
     titlePlaceRe: /川西/,
     banKawanishi: false,
     textBanRe: /池田|サカエマチ/,
+    kidsRules: CONCEPT_KIDS_RULES,  // 小学生向け（セット7のみ）
   },
 }
 const titleReasonsOf = (t: string, theme: ConceptTheme): TitleReason[] => {
@@ -801,21 +852,23 @@ const pickConceptTitleIndex = (lengths: number[], reasons: TitleReason[][]): num
 
 // answersText: 回答の全文（回答に含まれている語は、禁止語の検査から除く）
 const checkConcept = (d: ConceptDraft, answersText: string, theme: ConceptTheme): ConceptCheck => {
-  const titleLengths = d.titles.map(conceptCount)
-  const titleReasons = d.titles.map((t) => titleReasonsOf(t, theme))
+  // kidsRules のあるテーマ（セット7）だけ、ふりがなを除いて字数・検査を行う。それ以外は文字列をそのまま使う
+  const norm         = (x: string): string => (theme.kidsRules ? stripFurigana(x) : x)
+  const titleLengths = d.titles.map((t) => conceptCount(norm(t)))
+  const titleReasons = d.titles.map((t) => titleReasonsOf(norm(t), theme))
   const idx          = pickConceptTitleIndex(titleLengths, titleReasons)
   const title        = d.titles[idx]
   const titleLength  = titleLengths[idx]
   const titleInRange = titleLength >= CONCEPT_TITLE_MIN && titleLength <= CONCEPT_TITLE_MAX
   const titleOk      = titleInRange && titleReasons[idx].length === 0
-  const textLength   = conceptTextCount(d.text)
+  const textLength   = conceptTextCount(norm(d.text))
   const paragraphs   = d.text.split(/\n+/).filter((p) => p.trim()).length
   // 段落の検査は「改行がまったくない（1段落だけ）」場合のみ。2段落以上は再生成の条件にしない（段落数は meta に記録する）
   const singleParagraph = paragraphs <= 1
   // 英字・「川西」は、選ばれたタイトルと文章を検査する
-  const hasLatin     = CONCEPT_LATIN_RE.test(title + d.text)
-  const hasKawanishi = theme.banKawanishi && /川西/.test(title + d.text)
-  const hasOtherPlace = theme.textBanRe ? theme.textBanRe.test(title + d.text) : false
+  const hasLatin     = CONCEPT_LATIN_RE.test(norm(title + d.text))
+  const hasKawanishi = theme.banKawanishi && /川西/.test(norm(title + d.text))
+  const hasOtherPlace = theme.textBanRe ? theme.textBanRe.test(norm(title + d.text)) : false
   const bannedWords  = CONCEPT_BANNED_WORDS.filter((w) => d.text.includes(w) && !answersText.includes(w))
   const out = (n: number, lo: number, hi: number) => (n < lo ? lo - n : n > hi ? n - hi : 0)
   const distance = out(titleLength, CONCEPT_TITLE_MIN, CONCEPT_TITLE_MAX) + out(textLength, CONCEPT_TEXT_MIN, CONCEPT_TEXT_MAX)
@@ -847,8 +900,9 @@ const checkConcept = (d: ConceptDraft, answersText: string, theme: ConceptTheme)
 }
 
 // 再生成用の指示文（前回の実際の字数・使えなかった理由・直し方の具体的な量を伝える）
-const buildConceptFeedback = (ck: ConceptCheck, d: ConceptDraft): string => {
-  const parts: string[] = [`前回の出力は、タイトル案が${ck.titleLengths.join('字・')}字、文章${ck.textLength}字（改行を除く）でした。`]
+const buildConceptFeedback = (ck: ConceptCheck, d: ConceptDraft, theme?: ConceptTheme): string => {
+  const kids = !!theme?.kidsRules  // セット7: ふりがなを除いた字数で伝える
+  const parts: string[] = [`前回の出力は、タイトル案が${ck.titleLengths.join('字・')}字、文章${ck.textLength}字（改行を除く${kids ? '。ふりがなも除く' : ''}）でした。`]
   // 除外条件に当たったタイトル案を、理由つきで伝える
   d.titles.forEach((t, i) => {
     if (ck.titleReasons[i].length) {
@@ -860,7 +914,7 @@ const buildConceptFeedback = (ck: ConceptCheck, d: ConceptDraft): string => {
   if (ck.hasOtherPlace) parts.push('川西以外の地名（池田・サカエマチ）を含んでいました。使わないでください。')
   if (ck.singleParagraph) parts.push('文章が1段落になっていました。3〜4段落に分け、段落の間は空行（\\n\\n）で区切ってください。')
   if (ck.bannedWords.length) parts.push(`文章に${ck.bannedWords.map((w) => `「${w}」`).join('')}を含んでいました。回答にない語なので、使わないでください。`)
-  parts.push('タイトル案は各案15〜20字、文章は150〜200字に直してください。')
+  parts.push(kids ? 'タイトル案は各案15〜20字、文章は150〜200字（どちらもふりがなを除く）に直してください。' : 'タイトル案は各案15〜20字、文章は150〜200字に直してください。')
   if (ck.reasons.includes('titleLength') || ck.reasons.includes('titleExcluded')) {
     if (ck.reasons.includes('titleLength')) {
       // 範囲内の案がなかった場合: 17字に最も近い案を基準に、増減の量を具体的に伝える
@@ -962,7 +1016,7 @@ app.post('/api/generate-concept', async (c) => {
     if (!check1 || check1.reasons.length > 0) {
       retried = true
       const feedback = (draft1 && check1)
-        ? buildConceptFeedback(check1, draft1!)
+        ? buildConceptFeedback(check1, draft1!, theme)
         : '前回の出力はJSONとして読めませんでした。{"titles": ["...", "...", "..."], "text": "..."} の形式だけを出力してください。'
       const retryMessages: Msg[] = [
         ...baseMessages,
@@ -1254,7 +1308,7 @@ app.get('/', (c) => {
       <div class="chat-message chat-message--ai">
         <div class="chat-message__avatar" aria-hidden="true">🤖</div>
         <div class="chat-message__bubble">
-          『ゆめまち☆キャンバス』へようこそ！<br>あなたの言葉が、街の未来の景色を創ります。<br>世界に一つだけの素敵な未来、すごく楽しみです。<br>さあ、始めましょう！<br><br>では、いよいよスタートです！<br>${CURRENT_IMAGE_SET.initialQuestionHtml ?? 'この場所に、どんな施設を創りたいですか？<br>（例：公園、遊園地、美術館　など）'}
+          ${CURRENT_IMAGE_SET.initialMessageHtml ?? `『ゆめまち☆キャンバス』へようこそ！<br>あなたの言葉が、街の未来の景色を創ります。<br>世界に一つだけの素敵な未来、すごく楽しみです。<br>さあ、始めましょう！<br><br>では、いよいよスタートです！<br>${CURRENT_IMAGE_SET.initialQuestionHtml ?? 'この場所に、どんな施設を創りたいですか？<br>（例：公園、遊園地、美術館　など）'}`}
         </div>
       </div>
 
@@ -1354,6 +1408,10 @@ app.get('/', (c) => {
         CURRENT_IMAGE_SET.conceptEnabled
           ? `,\n      conceptEnabled: true`
           : ''
+      }${
+        CURRENT_IMAGE_SET.conceptDownload
+          ? `,\n      conceptDownload: true`
+          : ''
       }
     };${
       CURRENT_IMAGE_SET.setText
@@ -1363,6 +1421,8 @@ app.get('/', (c) => {
   </script>
   <script src="/static/app.js"></script>${
     CURRENT_IMAGE_SET.setText ? `\n  <script src="/static/set-text.js"></script>` : ''
+  }${
+    CURRENT_IMAGE_SET.conceptDownload ? `\n  <script src="/static/concept-download.js"></script>` : ''
   }
 </body>
 </html>`)
